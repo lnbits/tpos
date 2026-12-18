@@ -462,6 +462,78 @@ async def test_lnaddress_forwarding_uses_whole_sat_amount(
 
 
 @pytest.mark.asyncio
+async def test_lnaddress_forwarding_leaves_tip_for_tip_wallet(
+    client: AsyncClient, monkeypatch
+):
+    user, wallet = await _user_with_tabs("lnaddresstipuser")
+    tip_wallet = await create_wallet(user_id=user.id, wallet_name="tips")
+    headers = {"X-API-KEY": wallet.adminkey}
+    create = await client.post(
+        "/tpos/api/v1/tposs",
+        json=_tpos_payload(
+            lnaddress=True,
+            lnaddress_cut=0,
+            tip_options="[10]",
+            tip_wallet=tip_wallet.id,
+        ),
+        headers=headers,
+    )
+    assert create.status_code == 201
+    tpos = create.json()
+    payment_hash = uuid4().hex
+    payment = await create_payment(
+        f"checking-{payment_hash}",
+        CreatePayment(
+            wallet_id=wallet.id,
+            payment_hash=payment_hash,
+            bolt11="bolt11",
+            amount_msat=1_100_000,
+            memo="lnaddress sale with tip",
+            extra={
+                "tag": "tpos",
+                "tpos_id": tpos["id"],
+                "lnaddress": "user@example.com",
+                "tip_amount": 100,
+            },
+        ),
+        status=PaymentState.SUCCESS,
+    )
+    requested_amounts = []
+    paid_requests = []
+
+    await create_tpos_payment(
+        TposPayment(id=uuid4().hex, tpos_id=tpos["id"], payment_hash=payment_hash)
+    )
+
+    async def fake_get_pr_from_lnurl(address, amount):
+        assert address == "user@example.com"
+        requested_amounts.append(amount)
+        return "bolt11-forward"
+
+    async def fake_create_invoice(**kwargs):
+        assert kwargs["wallet_id"] == tip_wallet.id
+        return SimpleNamespace(bolt11=f"bolt11-tip-{kwargs['amount']}")
+
+    async def fake_pay_invoice(**kwargs):
+        paid_requests.append(kwargs["payment_request"])
+        return payment
+
+    async def fake_websocket_updater(*_args):
+        return None
+
+    monkeypatch.setattr(tpos_tasks, "get_pr_from_lnurl", fake_get_pr_from_lnurl)
+    monkeypatch.setattr(tpos_tasks, "create_invoice", fake_create_invoice)
+    monkeypatch.setattr(tpos_tasks, "pay_invoice", fake_pay_invoice)
+    monkeypatch.setattr(tpos_tasks, "websocket_updater", fake_websocket_updater)
+
+    await on_invoice_paid(payment)
+
+    # the sale goes to the LN address, the tip only to the tip wallet
+    assert requested_amounts == [1_000_000]
+    assert paid_requests == ["bolt11-forward", "bolt11-tip-100"]
+
+
+@pytest.mark.asyncio
 async def test_remote_invoice_payload_keeps_fiat_tip_amount(
     client: AsyncClient, monkeypatch
 ):
