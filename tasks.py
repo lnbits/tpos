@@ -213,7 +213,11 @@ async def process_paid_tpos_payment(
     }
 
     if not checkout.fiat_wallet_id and payment.extra.get("lnaddress"):
-        calc_amount = payment.amount - ((payment.amount / 100) * tpos.lnaddress_cut)
+        sale_amount = payment.amount
+        if tip_amount and tpos.tip_wallet:
+            # the tip is paid to the tip wallet below
+            sale_amount -= int(tip_amount) * 1000
+        calc_amount = sale_amount - ((sale_amount / 100) * tpos.lnaddress_cut)
         address = payment.extra.get("lnaddress")
         if address:
             try:
